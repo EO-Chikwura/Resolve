@@ -1,0 +1,81 @@
+from rest_framework import serializers
+
+from .models import Organization, OrganizationMember
+from accounts.models import User
+from accounts.serializers import UserSerializer
+
+
+class OrganizationSerializer(serializers.ModelSerializer):
+    member_count = serializers.SerializerMethodField(read_only=True)
+    user_membership_role = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = Organization
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "email",
+            "phone",
+            "address",
+            "website",
+            "settings",
+            "is_active",
+            "created_at",
+            "updated_at",
+            "owner",
+            "member_count",
+            "user_membership_role",
+        ]
+        read_only_fields = ["id", "slug", "owner", "created_at", "updated_at"]
+
+    def get_member_count(self, obj):
+        return obj.memberships.filter(is_active=True).count()
+
+    def get_user_membership_role(self, obj):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return None
+        membership = obj.memberships.filter(user=request.user, is_active=True).first()
+        return membership.role if membership else None
+
+
+class OrganizationCreateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Organization
+        fields = ["name", "email", "phone", "address", "website", "settings"]
+
+    def create(self, validated_data):
+        organization = Organization.objects.create(**validated_data)
+        request = self.context.get("request")
+        if request and request.user.is_authenticated:
+            organization.owner = request.user
+            organization.save()
+            OrganizationMember.objects.create(
+                user=request.user,
+                organization=organization,
+                role=OrganizationMember.Role.OWNER,
+                invited_by=request.user,
+            )
+        return organization
+
+
+class OrganizationMemberSerializer(serializers.ModelSerializer):
+    user = UserSerializer(read_only=True)
+    user_id = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.all(), source="user", write_only=True
+    )
+
+    class Meta:
+        model = OrganizationMember
+        fields = [
+            "id",
+            "user",
+            "user_id",
+            "role",
+            "is_active",
+            "created_at",
+            "updated_at",
+            "invited_by",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at", "invited_by"]

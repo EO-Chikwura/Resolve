@@ -1,0 +1,85 @@
+# Render Blueprint for the Resolve Django API and background task worker.
+# Do not put secret values in this file: every secret uses `sync: false` and is
+# entered in the Render dashboard / environment group.
+# Docs: https://render.com/docs/blueprint-spec
+
+services:
+  - type: web
+    name: resolve-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
+    preDeployCommand: python manage.py migrate --noinput
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 3 --timeout 60 --access-logfile -
+    healthCheckPath: /health
+    envVars: &resolve_env
+      - key: PYTHON_VERSION
+        value: "3.12.10"
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
+      - key: DJANGO_CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: FRONTEND_BASE_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: POSTGRES_SSLMODE
+        value: "require"
+      - key: DB_CONN_MAX_AGE
+        value: "0"
+      - key: DISABLE_SERVER_SIDE_CURSORS
+        value: "True"
+      - key: DJANGO_EMAIL_BACKEND
+        value: "django.core.mail.backends.smtp.EmailBackend"
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: EMAIL_USE_TLS
+        value: "True"
+      - key: EMAIL_USE_SSL
+        value: "False"
+      - key: DJANGO_DEFAULT_FROM_EMAIL
+        sync: false
+      - key: USE_S3_STORAGE
+        value: "True"
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_STORAGE_BUCKET_NAME
+        sync: false
+      - key: AWS_S3_REGION_NAME
+        sync: false
+      - key: AWS_S3_ENDPOINT_URL
+        sync: false
+      - key: AWS_S3_SIGNATURE_VERSION
+        value: "s3v4"
+      - key: AWS_S3_ADDRESSING_STYLE
+        value: "path"
+      - key: ATTACHMENT_MAX_SIZE_BYTES
+        value: "10485760"
+      - key: DJANGO_SECURE_SSL_REDIRECT
+        value: "True"
+      - key: DJANGO_SECURE_HSTS_SECONDS
+        value: "31536000"
+      - key: ENABLE_API_DOCS
+        value: "False"
+
+  - type: worker
+    name: resolve-worker
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py process_tasks --loop --interval 5
+    envVars: *resolve_env
