@@ -15,16 +15,19 @@ module.exports = {
           600: "#4338ca",
           900: "#1e1a46",
         },
+        // Tuned for comfortable contrast on the dark background. Muted text
+        // shades (400/500/600) meet WCAG AA at the small sizes used in the UI.
         neutral: {
           950: "#020617",
           900: "#0f172a",
           850: "#141c2b",
           800: "#1e293b",
-          700: "#334155",
-          600: "#475569",
-          500: "#64748b",
-          400: "#94a3b8",
-          300: "#cbd5e1",
+          700: "#64748b",
+          600: "#8b9bb4",
+          500: "#a9b6c9",
+          400: "#cbd5e1",
+          300: "#e2e8f0",
+          200: "#eef2f7",
           100: "#f1f5f9",
           50: "#f8fafc",
         },
@@ -68,6 +71,13 @@ module.exports = {
         sm: "0.375rem",
         xl: "1rem",
         full: "9999px",
+      },
+      fontSize: {
+        // Slightly larger than Tailwind defaults so captions and table text
+        // stay readable on the dark theme.
+        xs: ["0.8125rem", { lineHeight: "1.15rem" }],
+        sm: ["0.9375rem", { lineHeight: "1.45rem" }],
+        base: ["1rem", { lineHeight: "1.6rem" }],
       },
       fontFamily: {
         sans: [

@@ -104,11 +104,25 @@ export function LoginPage() {
             </a>
           </p>
         </CardContent>
-        <CardFooter className="flex justify-center text-xs text-neutral-500">
-          Forgot password?{" "}
-          <a href="/forgot-password" className="text-brand-400 hover:underline">
-            Reset it
-          </a>
+        <CardFooter className="flex flex-col items-center gap-3 text-xs text-neutral-500">
+          <p>
+            Forgot password?{" "}
+            <a href="/forgot-password" className="text-brand-400 hover:underline">
+              Reset it
+            </a>
+          </p>
+          <div className="w-full border-t border-neutral-800 pt-3 text-center">
+            <p className="text-neutral-400">Are you a customer?</p>
+            <p className="mt-1">
+              <a href="/portal/login" className="text-brand-400 hover:underline">
+                Customer sign in
+              </a>
+              {" · "}
+              <a href="/portal/register" className="text-brand-400 hover:underline">
+                Create a customer account
+              </a>
+            </p>
+          </div>
         </CardFooter>
       </Card>
     </div>

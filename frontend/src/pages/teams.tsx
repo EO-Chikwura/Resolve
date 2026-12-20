@@ -174,14 +174,14 @@ export function TeamsPage() {
                     key={m.id}
                     className="flex min-w-0 items-center gap-2.5 rounded-md border border-neutral-800/60 bg-neutral-800/40 px-3 py-2 text-sm"
                   >
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-700 text-[10px] font-semibold">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-700 text-xs font-semibold">
                       {m.user.full_name.charAt(0)}
                     </div>
                     <div className="min-w-0 flex-1 leading-tight">
                       <div className="truncate font-medium text-neutral-200" title={m.user.full_name}>
                         {m.user.full_name}
                       </div>
-                      <div className="truncate text-[11px] capitalize text-neutral-500">{m.role}</div>
+                      <div className="truncate text-xs capitalize text-neutral-500">{m.role}</div>
                     </div>
                     {canManage && (
                       <button

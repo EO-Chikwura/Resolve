@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { getApiErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,9 +33,9 @@ export function RegisterPage() {
       authLogin(data.token, data.user);
       navigate("/organizations");
     },
-    onError: (e: any) => {
+    onError: (e: unknown) => {
       setLoading(false);
-      setError(e.response?.data?.email?.[0] || e.response?.data?.detail || "Registration failed");
+      setError(getApiErrorMessage(e, "Registration failed"));
     },
   });
 
@@ -83,8 +84,20 @@ export function RegisterPage() {
             </a>
           </p>
         </CardContent>
-        <CardFooter className="flex justify-center text-xs text-neutral-500 p-4">
-          After registering, you&rsquo;ll create your first organization.
+        <CardFooter className="flex flex-col items-center gap-2 text-xs text-neutral-500 p-4">
+          <p>After registering, you&rsquo;ll create your first organization.</p>
+          <div className="w-full border-t border-neutral-800 pt-3 text-center">
+            <p className="text-neutral-400">
+              Looking for customer support?{" "}
+              <a href="/portal/register" className="text-brand-400 hover:underline">
+                Create a customer account
+              </a>
+              {" or "}
+              <a href="/portal/login" className="text-brand-400 hover:underline">
+                customer sign in
+              </a>
+            </p>
+          </div>
         </CardFooter>
       </Card>
     </div>

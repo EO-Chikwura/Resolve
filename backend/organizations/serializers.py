@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from .models import Organization, OrganizationMember
@@ -43,19 +44,38 @@ class OrganizationSerializer(serializers.ModelSerializer):
 class OrganizationCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Organization
-        fields = ["name", "email", "phone", "address", "website", "settings"]
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "email",
+            "phone",
+            "address",
+            "website",
+            "settings",
+            "owner",
+        ]
+        read_only_fields = ["id", "owner"]
+        # An omitted/blank slug is generated from the name (with a unique
+        # suffix on collision) by Organization.save().
+        extra_kwargs = {"slug": {"required": False, "allow_blank": True}}
 
+    def validate(self, attrs):
+        if not attrs.get("slug"):
+            attrs.pop("slug", None)
+        return attrs
+
+    @transaction.atomic
     def create(self, validated_data):
-        organization = Organization.objects.create(**validated_data)
         request = self.context.get("request")
-        if request and request.user.is_authenticated:
-            organization.owner = request.user
-            organization.save()
+        user = request.user if request and request.user.is_authenticated else None
+        organization = Organization.objects.create(owner=user, **validated_data)
+        if user:
             OrganizationMember.objects.create(
-                user=request.user,
+                user=user,
                 organization=organization,
                 role=OrganizationMember.Role.OWNER,
-                invited_by=request.user,
+                invited_by=user,
             )
         return organization
 

@@ -33,7 +33,8 @@ class RegisterSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True, min_length=8)
 
     def validate_email(self, value):
-        if User.objects.filter(email=value).exists():
+        value = value.strip().lower()
+        if User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError("A user with this email already exists.")
         return value
 
@@ -49,6 +50,9 @@ class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
     password = serializers.CharField(required=True, write_only=True)
 
+    def validate_email(self, value):
+        return value.strip().lower()
+
 
 class PasswordResetRequestSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
@@ -56,7 +60,7 @@ class PasswordResetRequestSerializer(serializers.Serializer):
     def validate_email(self, value):
         # Never reveal whether an account exists; the view always returns the
         # same response and only enqueues an email when a user is found.
-        return value
+        return value.strip().lower()
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):

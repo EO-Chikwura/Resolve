@@ -401,6 +401,7 @@ filters where noted.
 | Method | Path | Notes |
 |--------|------|-------|
 | POST | `/register/` | Create account (staff signup) |
+| POST | `/register/customer/` | Atomic customer signup (user + org + customer profile + `customer` role) |
 | POST | `/login/` | Returns `{token, user}` |
 | POST | `/logout/` | Deletes all API tokens for the user (server-side revocation) |
 | GET  | `/me/` | Current user |
@@ -560,7 +561,10 @@ Dashboard steps:
      `https://resolve-api.onrender.com,https://your-app.vercel.app`
    - `CORS_ALLOWED_ORIGINS` — your Vercel frontend origin(s), e.g.
      `https://your-app.vercel.app`
-   - `FRONTEND_BASE_URL` — your Vercel frontend origin (used in reset links)
+   - `FRONTEND_BASE_URL` — your Vercel frontend origin (used in reset links).
+     Use the production origin/domain, not a per-deployment `*.vercel.app`
+     alias (reset links prefer an allow-listed request `Origin`, then fall
+     back to this value).
    - `DATABASE_URL` — Supabase Session Pooler connection string (port `5432`,
      with `sslmode=require`)
    - `EMAIL_HOST`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`,
@@ -678,7 +682,7 @@ Development defaults to `DJANGO_EMAIL_BACKEND=django.core.mail.backends.console.
 | `EMAIL_USE_SSL` | `False` for port 587, `True` for port 465 (never both TLS+SSL) |
 | `EMAIL_TIMEOUT` | `10` seconds |
 | `DJANGO_DEFAULT_FROM_EMAIL` | verified sender, e.g. `Resolve <support@yourdomain.com>` |
-| `FRONTEND_BASE_URL` | frontend origin used to build password-reset links |
+| `FRONTEND_BASE_URL` | frontend origin used to build password-reset links when no trusted `Origin` header is present; use your production Vercel origin (never a deployment-specific preview alias) |
 
 Resend (initial provider): `EMAIL_HOST=smtp.resend.com`, `EMAIL_PORT=587`,
 `EMAIL_HOST_USER=resend`, `EMAIL_HOST_PASSWORD=<Resend API key>`, TLS on, SSL
@@ -725,7 +729,7 @@ must run before the web process starts (otherwise manifest lookups fail), and
 | `DB_CONN_MAX_AGE` | `60` | Seconds; use `0` with Supabase transaction pooling |
 | `DB_CONN_HEALTH_CHECKS` | `True` | Validate reused connections |
 | `DISABLE_SERVER_SIDE_CURSORS` | `False` | `True` for Supabase transaction pooling (port 6543) |
-| `FRONTEND_BASE_URL` | `http://localhost:5173` | Password-reset link base |
+| `FRONTEND_BASE_URL` | `http://localhost:5173` | Password-reset link fallback base |
 | `ENABLE_API_DOCS` | `True` in DEBUG, else `False` | Exposes `/api/schema|docs|redoc/` staff-only |
 | `DJANGO_EMAIL_BACKEND` | console backend | Set `django.core.mail.backends.smtp.EmailBackend` in prod |
 | `EMAIL_HOST` / `EMAIL_PORT` | empty / `587` | SMTP server |

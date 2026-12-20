@@ -1,8 +1,10 @@
 """
 Account views: registration, login, logout, profile, password reset.
 """
+from django.conf import settings
 from django.contrib.auth import authenticate
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
+from django.db import transaction
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str
 from rest_framework import status
@@ -12,8 +14,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.authtoken.models import Token
 from rest_framework.throttling import ScopedRateThrottle
 
-from decouple import config as env_config
-
+from customers.models import Customer
+from organizations.models import Organization, OrganizationMember
 from tasks.services import enqueue
 
 from .models import User
@@ -26,7 +28,28 @@ from .serializers import (
     ChangePasswordSerializer,
 )
 
-FRONTEND_BASE_URL = env_config("FRONTEND_BASE_URL", default="http://localhost:5173")
+
+def _trusted_frontend_origins() -> set[str]:
+    origins: set[str] = set()
+    for setting_name in ("CORS_ALLOWED_ORIGINS", "CSRF_TRUSTED_ORIGINS"):
+        for origin in getattr(settings, setting_name, []) or []:
+            if isinstance(origin, str) and origin:
+                origins.add(origin.rstrip("/"))
+    return origins
+
+
+def _frontend_base_url(request) -> str:
+    """Resolve the frontend origin for links.
+
+    Prefer an allow-listed browser Origin so a production frontend does not
+    generate links to a stale deployment alias configured in the environment.
+    Never trust an arbitrary Origin (password-reset link poisoning).
+    """
+    request_origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+    if request_origin and request_origin in _trusted_frontend_origins():
+        return request_origin
+    configured = getattr(settings, "FRONTEND_BASE_URL", "") or ""
+    return str(configured).rstrip("/")
 
 
 class _PublicView(APIView):
@@ -48,6 +71,44 @@ class RegisterView(_PublicView):
         )
 
 
+class CustomerRegisterView(_PublicView):
+    """Atomically onboard a self-service customer portal account.
+
+    Creates the user, a personal organization, a CUSTOMER membership, and the
+    linked customer profile in one transaction so a failure never leaves a
+    half-registered account behind.
+    """
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_register"
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            user = serializer.save()
+            organization = Organization.objects.create(
+                name=user.full_name, owner=user
+            )
+            OrganizationMember.objects.create(
+                user=user,
+                organization=organization,
+                role=OrganizationMember.Role.CUSTOMER,
+                invited_by=user,
+            )
+            Customer.objects.create(
+                organization=organization,
+                user=user,
+                name=user.full_name,
+                email=user.email,
+            )
+            token, _ = Token.objects.get_or_create(user=user)
+        return Response(
+            {"token": token.key, "user": UserSerializer(user).data},
+            status=status.HTTP_201_CREATED,
+        )
+
+
 class LoginView(_PublicView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "auth_login"
@@ -58,6 +119,19 @@ class LoginView(_PublicView):
         user = authenticate(
             request, email=serializer.validated_data["email"], password=serializer.validated_data["password"]
         )
+        if not user:
+            # Legacy accounts created before email normalization may be stored
+            # with uppercase characters. Accept a case-insensitive match only
+            # when it identifies exactly one account (never guess among dupes).
+            matches = list(
+                User.objects.filter(email__iexact=serializer.validated_data["email"])[:2]
+            )
+            if len(matches) == 1:
+                candidate = matches[0]
+                if candidate.is_active and candidate.check_password(
+                    serializer.validated_data["password"]
+                ):
+                    user = candidate
         if not user:
             return Response(
                 {"detail": "Invalid email or password."},
@@ -123,13 +197,15 @@ class PasswordResetRequestView(_PublicView):
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data["email"]
         # Always succeed to avoid account enumeration.
-        try:
-            user = User.objects.get(email=email)
-        except User.DoesNotExist:
+        user = User.objects.filter(email=email).first()
+        if user is None:
+            matches = list(User.objects.filter(email__iexact=email)[:2])
+            user = matches[0] if len(matches) == 1 else None
+        if user is None:
             return Response({"detail": "If an account exists, a reset link will be sent."})
         token = PasswordResetTokenGenerator().make_token(user)
         uid = urlsafe_base64_encode(force_bytes(user.pk))
-        reset_url = f"{FRONTEND_BASE_URL}/reset-password/{uid}/{token}"
+        reset_url = f"{_frontend_base_url(request)}/reset-password/{uid}/{token}"
         # Deliver via the background task queue (see `manage.py process_tasks`).
         enqueue(
             "accounts.send_password_reset_email",

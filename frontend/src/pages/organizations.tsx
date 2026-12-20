@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { getApiErrorMessage } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -35,9 +36,9 @@ export function OrganizationsPage() {
       setCreating(false);
       setError("");
     },
-    onError: (e: any) => {
+    onError: (e: unknown) => {
       setCreating(false);
-      setError(e.response?.data?.detail || "Failed to create organization");
+      setError(getApiErrorMessage(e, "Failed to create organization"));
     },
   });
 

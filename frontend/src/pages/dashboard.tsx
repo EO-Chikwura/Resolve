@@ -152,7 +152,7 @@ function StatCard({
         <CardContent className="p-4 pt-5">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="min-h-[2rem] text-[11px] font-medium uppercase leading-tight tracking-wide text-neutral-500">
+              <p className="min-h-[2rem] text-xs font-medium uppercase leading-tight tracking-wide text-neutral-500">
                 {meta.label}
               </p>
               <p className="mt-1.5 text-3xl font-bold tabular-nums tracking-tight text-neutral-100">
@@ -346,16 +346,16 @@ export function DashboardPage() {
                     <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
                     <XAxis
                       dataKey="date"
-                      stroke="#71717a"
-                      tick={{ fontSize: 11 }}
+                      stroke="#cbd5e1"
+                      tick={{ fontSize: 13, fill: "#cbd5e1" }}
                       tickLine={false}
                       axisLine={false}
                       minTickGap={28}
                       tickFormatter={(d: string) => d.slice(5)}
                     />
                     <YAxis
-                      stroke="#71717a"
-                      tick={{ fontSize: 11 }}
+                      stroke="#cbd5e1"
+                      tick={{ fontSize: 13, fill: "#cbd5e1" }}
                       tickLine={false}
                       axisLine={false}
                       allowDecimals={false}
@@ -407,8 +407,8 @@ export function DashboardPage() {
                       <YAxis
                         type="category"
                         dataKey="name"
-                        stroke="#a1a1aa"
-                        tick={{ fontSize: 11 }}
+                        stroke="#e2e8f0"
+                        tick={{ fontSize: 13, fill: "#e2e8f0" }}
                         tickLine={false}
                         axisLine={false}
                         width={64}

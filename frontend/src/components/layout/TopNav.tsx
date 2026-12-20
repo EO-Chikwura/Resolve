@@ -155,7 +155,7 @@ export function TopNav({ onMenuToggle, scrolled = false }: TopNavProps) {
           >
             <Bell className="h-5 w-5" />
             {unreadCount > 0 && (
-              <span className="absolute top-1 right-1 flex h-4 w-4 animate-glow-pulse items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white ring-2 ring-neutral-900">
+              <span className="absolute top-1 right-1 flex h-5 w-5 animate-glow-pulse items-center justify-center rounded-full bg-rose-500 text-xs font-bold leading-none text-white ring-2 ring-neutral-900">
                 {unreadCount > 9 ? "9+" : unreadCount}
               </span>
             )}
@@ -192,7 +192,7 @@ export function TopNav({ onMenuToggle, scrolled = false }: TopNavProps) {
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm text-neutral-200">{n.title}</span>
                   <span className="block truncate text-xs text-neutral-500">{n.message}</span>
-                  <span className="mt-0.5 block text-[11px] text-neutral-600">
+                  <span className="mt-0.5 block text-xs text-neutral-600">
                     {relativeTime(n.created_at)}
                   </span>
                 </span>

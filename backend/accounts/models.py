@@ -13,6 +13,11 @@ from django.utils import timezone
 
 
 class UserManager(BaseUserManager):
+    @classmethod
+    def normalize_email(cls, email):
+        """Lowercase the whole address so case variants can't create duplicates."""
+        return (email or "").strip().lower()
+
     def create_user(self, email, password=None, **extra_fields):
         if not email:
             raise ValueError("Users must have an email address")

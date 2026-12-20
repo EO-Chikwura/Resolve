@@ -2,11 +2,12 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { getApiErrorMessage } from "@/lib/errors";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertCircle, ArrowRight } from "lucide-react";
 
 export function PortalRegister() {
@@ -14,16 +15,15 @@ export function PortalRegister() {
   const { login: authLogin } = useAuth();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState<"account" | "org" | "done">("account");
+  const [done, setDone] = useState(false);
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [orgName, setOrgName] = useState("");
 
   const register = useMutation({
     mutationFn: async () => {
-      const res = await api.post("/api/auth/register/", {
+      const res = await api.post("/api/auth/register/customer/", {
         full_name: fullName,
         email,
         password,
@@ -39,23 +39,14 @@ export function PortalRegister() {
     try {
       const { token, user } = await register.mutateAsync();
       authLogin(token, user);
-      const orgRes = await api.post("/api/organizations/", {
-        name: orgName || fullName,
-        slug: (orgName || fullName).toLowerCase().replace(/\s+/g, "-"),
-      });
-      await api.post(`/api/organizations/${orgRes.data.id}/customers/`, {
-        name: fullName,
-        email,
-        user_id: orgRes.data.owner,
-      });
-      setStep("done");
-    } catch (err: any) {
+      setDone(true);
+    } catch (err) {
       setLoading(false);
-      setError(err.response?.data?.email?.[0] || err.response?.data?.detail || "Registration failed");
+      setError(getApiErrorMessage(err, "Registration failed"));
     }
   };
 
-  if (step === "done") {
+  if (done) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-950 px-4">
         <Card className="w-full md:w-[420px] shadow-xl">
@@ -81,7 +72,7 @@ export function PortalRegister() {
       <Card className="w-full md:w-[420px] shadow-xl">
         <CardHeader className="text-center">
           <CardTitle className="text-2xl font-semibold">Create customer account</CardTitle>
-          <CardDescription>{step === "account" ? "Set up your login details." : "Create your organization."}</CardDescription>
+          <CardDescription>Set up your login details.</CardDescription>
         </CardHeader>
         <CardContent>
           {error && (
@@ -90,33 +81,33 @@ export function PortalRegister() {
             </div>
           )}
           <form onSubmit={handleSubmit} className="space-y-4">
-            {step === "account" && (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="full_name">Full name</Label>
-                  <Input id="full_name" autoComplete="name" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="email">Email address</Label>
-                  <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="password">Password</Label>
-                  <Input id="password" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
-                </div>
-              </>
-            )}
-            {step === "org" && (
-              <div className="space-y-2">
-                <Label htmlFor="org_name">Organization name</Label>
-                <Input id="org_name" required value={orgName} onChange={(e) => setOrgName(e.target.value)} />
-              </div>
-            )}
+            <div className="space-y-2">
+              <Label htmlFor="full_name">Full name</Label>
+              <Input id="full_name" autoComplete="name" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="email">Email address</Label>
+              <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password">Password</Label>
+              <Input id="password" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
+              <p className="text-xs text-neutral-500">Minimum 8 characters</p>
+            </div>
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Processing…" : step === "account" ? "Continue" : "Finish setup"}
+              {loading ? "Processing…" : "Continue"}
             </Button>
           </form>
+          <p className="mt-6 text-xs text-center text-neutral-500">
+            Already have an account?{" "}
+            <a href="/portal/login" className="text-brand-400 hover:underline">
+              Sign in
+            </a>
+          </p>
         </CardContent>
+        <CardFooter className="flex justify-center text-xs text-neutral-500">
+          <a href="/login" className="text-brand-400 hover:underline">Staff sign in</a>
+        </CardFooter>
       </Card>
     </div>
   );

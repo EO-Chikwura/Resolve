@@ -11,6 +11,18 @@ from django.utils.text import slugify
 from accounts.models import User
 
 
+def unique_organization_slug(name: str) -> str:
+    """Return a unique slug derived from ``name`` (suffixing on collisions)."""
+    base = slugify(name)[:100] or "organization"
+    slug = base
+    suffix = 2
+    while Organization.objects.filter(slug=slug).exists():
+        suffix_part = f"-{suffix}"
+        slug = f"{base[:100 - len(suffix_part)]}{suffix_part}"
+        suffix += 1
+    return slug
+
+
 class Organization(models.Model):
     """A business/organization using Resolve."""
 
@@ -42,7 +54,7 @@ class Organization(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.slug:
-            self.slug = slugify(self.name)
+            self.slug = unique_organization_slug(self.name)
         super().save(*args, **kwargs)
 
 

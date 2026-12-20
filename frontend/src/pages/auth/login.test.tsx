@@ -80,6 +80,17 @@ describe("LoginPage", () => {
     expect(screen.getByRole("button", { name: /sign in/i })).toBeInTheDocument();
   });
 
+  it("links customers to the customer portal sign-in and registration pages", () => {
+    renderLogin();
+    expect(screen.getByRole("link", { name: "Customer sign in" })).toHaveAttribute(
+      "href",
+      "/portal/login",
+    );
+    expect(
+      screen.getByRole("link", { name: "Create a customer account" }),
+    ).toHaveAttribute("href", "/portal/register");
+  });
+
   it("sends staff credentials to the staff dashboard", async () => {
     const user = userEvent.setup();
     apiMock.post.mockResolvedValue({

@@ -16,13 +16,13 @@
     --secondary: 210 40% 14%;
     --secondary-foreground: 210 40% 98%;
     --muted: 210 40% 14%;
-    --muted-foreground: 215 20% 65%;
+    --muted-foreground: 215 28% 76%;
     --accent: 210 40% 14%;
     --accent-foreground: 210 40% 98%;
     --destructive: 0 72% 55%;
     --destructive-foreground: 210 40% 98%;
-    --border: 215 25% 20%;
-    --input: 215 25% 20%;
+    --border: 215 25% 28%;
+    --input: 215 25% 28%;
     --ring: 240 73% 56%;
     --radius: 0.5rem;
   }
@@ -39,10 +39,15 @@
   }
   body {
     @apply bg-neutral-950 text-neutral-100 antialiased;
+    font-size: 1rem;
+    line-height: 1.6;
+    letter-spacing: 0.005em;
+    text-rendering: optimizeLegibility;
     font-feature-settings: "rlig" 1, "calt" 1;
   }
   html {
     scroll-behavior: smooth;
+    color-scheme: dark;
   }
 }
 
