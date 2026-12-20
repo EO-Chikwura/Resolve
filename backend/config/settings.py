@@ -357,6 +357,12 @@ FRONTEND_BASE_URL = env_config("FRONTEND_BASE_URL", default="http://localhost:51
 TASK_HANDLER_MODULES = env_config(
     "TASK_HANDLER_MODULES", default="accounts.tasks", cast=Csv()
 )
+# Worker lease. Must exceed the longest scheduled job runtime (the GitHub
+# Actions job timeout is 10 minutes) so an active task is never reclaimed
+# prematurely by stale-task recovery.
+TASK_LEASE_SECONDS = env_config("TASK_LEASE_SECONDS", default="900", cast=int)
+# Optional identifier recorded on claimed tasks for observability.
+TASK_WORKER_ID = env_config("TASK_WORKER_ID", default="")
 
 # ---------------------------------------------------------------------------
 # File upload limits

@@ -1,0 +1,93 @@
+name: Process background tasks
+
+# Processes the durable QueuedTask table from GitHub Actions instead of a
+# Render worker, so the API can run on Render's Free plan.
+#
+# Required repository configuration (see README "Background tasks"):
+#   Secrets: DJANGO_SECRET_KEY, DATABASE_URL, EMAIL_HOST_PASSWORD
+#   Variables: DJANGO_ALLOWED_HOSTS, FRONTEND_URL, EMAIL_HOST,
+#              EMAIL_HOST_USER, DJANGO_DEFAULT_FROM_EMAIL
+#
+# Delivery is at-least-once. Stale RUNNING tasks are recovered with a lease;
+# non-idempotent handlers (email) fail closed after an ambiguous crash instead
+# of sending a duplicate. See backend/tasks/services.py.
+
+on:
+  schedule:
+    # Every 2 hours at minute 17 (12 runs/day), offset from the top of the
+    # hour. GitHub may delay or skip scheduled runs under load.
+    #
+    # Cost note: private repositories on GitHub Free include 2,000 Actions
+    # minutes/month, and each job is billed in whole minutes. Do not assume
+    # this schedule stays within the allowance: measure actual job runtime
+    # after the first runs and compare it with billed usage.
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: "Number of tasks to process in this run"
+        required: false
+        default: "20"
+
+permissions:
+  contents: read
+
+# Never run two task processors at once. Queued runs wait instead of being
+# cancelled so a triggered run is not silently dropped.
+concurrency:
+  group: resolve-process-tasks
+  cancel-in-progress: false
+
+jobs:
+  process:
+    name: Process queued tasks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: "False"
+      DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+      DJANGO_ALLOWED_HOSTS: ${{ vars.DJANGO_ALLOWED_HOSTS }}
+      # The worker does not serve HTTP, but production settings require these
+      # to be set. Both accept the same origin value.
+      CORS_ALLOWED_ORIGINS: ${{ vars.FRONTEND_URL }}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${{ vars.FRONTEND_URL }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      POSTGRES_SSLMODE: "require"
+      DB_CONN_MAX_AGE: "0"
+      DISABLE_SERVER_SIDE_CURSORS: "True"
+      DJANGO_EMAIL_BACKEND: "django.core.mail.backends.smtp.EmailBackend"
+      EMAIL_HOST: ${{ vars.EMAIL_HOST }}
+      EMAIL_PORT: "587"
+      EMAIL_HOST_USER: ${{ vars.EMAIL_HOST_USER }}
+      EMAIL_HOST_PASSWORD: ${{ secrets.EMAIL_HOST_PASSWORD }}
+      EMAIL_USE_TLS: "True"
+      EMAIL_USE_SSL: "False"
+      DJANGO_DEFAULT_FROM_EMAIL: ${{ vars.DJANGO_DEFAULT_FROM_EMAIL }}
+      # Lease must stay above the job timeout (10 minutes) so an active task
+      # is never reclaimed while this run is still working.
+      TASK_LEASE_SECONDS: "900"
+      TASK_WORKER_ID: "gha-${{ github.run_id }}"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          # Cache pip's download cache keyed by requirements.txt; setup-python
+          # does not cache a virtualenv or installed packages.
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate Django configuration
+        run: python manage.py check
+
+      - name: Process one batch
+        run: python manage.py process_tasks --batch "${{ github.event.inputs.batch || '20' }}"

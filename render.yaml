@@ -1,6 +1,9 @@
-# Render Blueprint for the Resolve Django API and background task worker.
-# Do not put secret values in this file: every secret uses `sync: false` and is
-# entered in the Render dashboard / environment group.
+# Render Blueprint for the Resolve Django API.
+#
+# Background tasks are processed by a scheduled GitHub Actions workflow
+# (.github/workflows/process-tasks.yml) instead of a Render worker, so the API
+# can run on Render's Free plan. Do not put secret values in this file: every
+# secret uses `sync: false` and is entered in the Render dashboard.
 # Docs: https://render.com/docs/blueprint-spec
 
 services:
@@ -8,11 +11,17 @@ services:
     name: resolve-api
     runtime: python
     rootDir: backend
+    plan: free
     buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
-    preDeployCommand: python manage.py migrate --noinput
-    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 3 --timeout 60 --access-logfile -
+    # Render Free does not support preDeployCommand (paid plans only), so
+    # migrations run at start-up before Gunicorn. `migrate` is idempotent and
+    # safe to run on every boot, including free-tier spin-ups.
+    # Render web service uses Supabase Session Pooler (port 5432). Single worker
+    # fits Render Free's 512 MB memory limit; avoid extra workers/threads
+    # without measured evidence that they are needed.
+    startCommand: python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --timeout 60 --access-logfile -
     healthCheckPath: /health
-    envVars: &resolve_env
+    envVars:
       - key: PYTHON_VERSION
         value: "3.12.10"
       - key: DJANGO_DEBUG
@@ -31,10 +40,14 @@ services:
         sync: false
       - key: POSTGRES_SSLMODE
         value: "require"
+      # Render uses Supabase Session Pooler (port 5432): persistent connections
+      # and server-side cursors are supported. The GitHub Actions worker uses
+      # the Transaction Pooler (port 6543) and sets DB_CONN_MAX_AGE=0 and
+      # DISABLE_SERVER_SIDE_CURSORS=True in .github/workflows/process-tasks.yml.
       - key: DB_CONN_MAX_AGE
-        value: "0"
+        value: "60"
       - key: DISABLE_SERVER_SIDE_CURSORS
-        value: "True"
+        value: "False"
       - key: DJANGO_EMAIL_BACKEND
         value: "django.core.mail.backends.smtp.EmailBackend"
       - key: EMAIL_HOST
@@ -75,11 +88,6 @@ services:
         value: "31536000"
       - key: ENABLE_API_DOCS
         value: "False"
-
-  - type: worker
-    name: resolve-worker
-    runtime: python
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: python manage.py process_tasks --loop --interval 5
-    envVars: *resolve_env
+      # Used by the scheduled GitHub Actions worker as well.
+      - key: TASK_LEASE_SECONDS
+        value: "900"

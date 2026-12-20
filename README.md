@@ -29,7 +29,8 @@ enforced **server-side**.
 10. [API documentation](#api-documentation)
 11. [Deployment](#deployment)
     - [Frontend on Vercel](#frontend-on-vercel)
-    - [Backend on a Django host](#backend-on-a-django-host)
+    - [Backend on Render Free (Blueprint)](#backend-on-render-free-blueprint)
+    - [GitHub Actions worker secrets](#github-actions-worker-secrets)
     - [Environment variables](#environment-variables)
 12. [Known limitations](#known-limitations)
 
@@ -201,22 +202,39 @@ The backend includes a durable, database-backed task queue (`tasks` app):
   backoff until `max_attempts`, after which the row is `failed` with the error
   stored. Failures are visible in Django admin (filter by `failed`) and can be
   requeued with `python manage.py retry_failed_tasks` (or the admin action).
-- Handlers are plain functions registered with `@register("name")`
-  (see `accounts/tasks.py`); handler modules come from the comma-separated
-  `TASK_HANDLER_MODULES` environment variable (default `accounts.tasks`).
+- **Leases and crash recovery.** Claimed rows record `locked_at` and
+  `locked_by`. Before a handler runs, `delivery_attempted_at` is set. A run
+  first calls `tasks.services.recover_stale_tasks()`: `running` rows whose
+  `locked_at` is older than `TASK_LEASE_SECONDS` (default 900s) are recovered.
+  Active tasks keep a fresh lease and are never reclaimed. Keep the lease above
+  the worker job timeout (the GitHub Actions job timeout is 10 minutes).
+- **Delivery is at-least-once.** A task is only marked `done` after the handler
+  returns. If a worker crashes *after* `delivery_attempted_at` is set, recovery
+  cannot know whether the side effect happened. Non-idempotent handlers (email)
+  are therefore marked `failed` with an "outcome unknown" error instead of
+  retried automatically, to avoid duplicate delivery. Review and requeue them
+  manually with `python manage.py retry_failed_tasks` if needed. Handlers
+  declare `retry_on_stale=True` only when they are safe to repeat.
+- Handlers are plain functions registered with
+  `@register("name", retry_on_stale=False)` (see `accounts/tasks.py`); handler
+  modules come from the comma-separated `TASK_HANDLER_MODULES` environment
+  variable (default `accounts.tasks`).
 - First real use: **password-reset emails** are enqueued by
   `POST /api/auth/password-reset/request/` and delivered by the worker.
   `send_mail` is called with `fail_silently=False`, so SMTP errors fail and
   retry the task instead of being reported as success.
-- Tasks are inspectable/editable in Django admin (`/admin/`), and the worker
-  also runs as a one-shot command for cron:
+- Tasks are inspectable/editable in Django admin (`/admin/`).
+- **Production worker:** `.github/workflows/process-tasks.yml` runs
+  `python manage.py process_tasks --batch 20` every two hours (cron
+  `17 */2 * * *`, 12 runs/day, offset from the top of the hour) with a
+  10-minute job timeout and a `concurrency` group so scheduled runs never
+  overlap. It uses only the environment variables needed for Django startup and
+  email delivery; see [GitHub Actions secrets](#github-actions-worker-secrets).
+  Locally you can still run the persistent worker:
 
   ```bash
-  */1 * * * * cd /path/to/backend && .venv/bin/python manage.py process_tasks
+  python manage.py process_tasks --loop --interval 5
   ```
-
-  On Render, run the dedicated **worker** service defined in `render.yaml` so
-  delivery does not depend on web request lifecycles.
 
 ## Testing
 
@@ -456,37 +474,50 @@ filters where noted.
 
 ## Deployment
 
-The repository is laid out for **Vercel (frontend)** + **Render (Django API web
-service and background worker)** + **Supabase PostgreSQL** + **private
-S3-compatible storage** (Supabase Storage or AWS S3) + configurable **SMTP**.
-Committed deployment files: `frontend/vercel.json`, `frontend/.nvmrc`,
-`frontend/package.json` (`engines.node`), root `render.yaml`, root
-`.gitignore`.
+The repository is laid out for **Vercel (frontend)** + **Render Free (Django API
+web service)** + **Supabase PostgreSQL** + **private S3-compatible storage**
+(Supabase Storage or AWS S3) + configurable **SMTP** (Resend initially) +
+**GitHub Actions (scheduled background task processor)**. Committed deployment
+files: `frontend/vercel.json`, `frontend/.nvmrc`, `frontend/package.json`
+(`engines.node`), root `render.yaml`, root `.gitignore`, and
+`.github/workflows/process-tasks.yml`.
 
 ### 1. Supabase PostgreSQL
 
 1. Create a Supabase project and note the database password.
-2. In **Connect**, copy the connection string for the mode you want:
-   - **Transaction pooler** (port `6543`): best for serverless/short-lived
-     connections. Set `DISABLE_SERVER_SIDE_CURSORS=True` and
-     `DB_CONN_MAX_AGE=0` (the values in `render.yaml`).
-   - **Session pooler** (port `5432`) or direct connection: set
-     `DISABLE_SERVER_SIDE_CURSORS=False`; a non-zero `DB_CONN_MAX_AGE` is fine.
-3. Set `DATABASE_URL` on Render, including `?sslmode=require` (or set
-   `POSTGRES_SSLMODE=require`). The app reads `DATABASE_URL` first and falls
-   back to `POSTGRES_HOST`/`POSTGRES_PORT`/`POSTGRES_DB`/`POSTGRES_USER`/
-   `POSTGRES_PASSWORD` for local development.
-4. **Migrations are a release step, not a web request.** `render.yaml` sets the
-   web service's `preDeployCommand` to `python manage.py migrate --noinput`.
-   Never run migrations from the worker or from application startup. If the
-   transaction pooler rejects a migration, run
+2. In **Connect**, copy the connection string for the mode each service uses:
+   - **Render web service — Session Pooler, port `5432`:** supports persistent
+     connections and server-side cursors. Keep `DISABLE_SERVER_SIDE_CURSORS=False`
+     and a non-zero `DB_CONN_MAX_AGE` (`60` in `render.yaml`).
+   - **GitHub Actions worker — Transaction Pooler, port `6543`:** set
+     `DISABLE_SERVER_SIDE_CURSORS=True` and `DB_CONN_MAX_AGE=0` (already set in
+     `.github/workflows/process-tasks.yml`).
+3. Set `DATABASE_URL`, including `?sslmode=require` (or set
+   `POSTGRES_SSLMODE=require`). Keep SSL required in both environments. The app
+   reads `DATABASE_URL` first and falls back to `POSTGRES_HOST`/`POSTGRES_PORT`/
+   `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` for local development.
+4. **Migrations run at web start-up on Render Free.** Render's
+   `preDeployCommand` is available only on paid plans, so `render.yaml` runs
+   `python manage.py migrate --noinput` immediately before Gunicorn in the
+   `startCommand`. `migrate` is idempotent and safe on every free-tier spin-up.
+   If the Session Pooler rejects a migration, run
    `python manage.py migrate --noinput` once locally/CI against the
-   session/direct connection string before deploying.
+   session/direct connection string before deploying. Do **not** run migrations
+   from the GitHub Actions task worker.
 
 `DB_CONN_MAX_AGE` defaults to `60` seconds in the app; `DB_CONN_HEALTH_CHECKS`
 defaults to `True`. Local development defaults to `POSTGRES_PORT=5433` (override
 to `5432` for a standard local install), `POSTGRES_SSLMODE=prefer`, and
 `DISABLE_SERVER_SIDE_CURSORS=False`.
+
+**Django/psycopg pooler notes:** Django's PostgreSQL backend honours
+`DISABLE_SERVER_SIDE_CURSORS`; when `True`, `QuerySet.iterator()` avoids
+server-side cursors for Transaction Pooler compatibility. The pinned
+`psycopg2-binary` driver does not use psycopg 3's automatic prepared-statement
+behaviour, and no custom prepared-statement or server-side-binding options are
+enabled in `DATABASES["default"]["OPTIONS"]`. Django 6.1's psycopg 3 path also
+defaults `prepare_threshold` to `None` for pooler compatibility. Do not enable
+prepared statements or server-side binding against the Transaction Pooler.
 
 ### 2. Frontend on Vercel
 
@@ -500,31 +531,29 @@ to `5432` for a standard local install), `POSTGRES_SSLMODE=prefer`, and
    — the backend origin with **no trailing `/api`** and no trailing slash.
 4. Redeploy after changing env vars: Vite inlines `VITE_API_URL` at build time.
 
-### 3. Backend + worker on Render (Blueprint)
+### 3. Backend on Render Free (Blueprint)
 
-`render.yaml` at the repository root defines two Python services using
+`render.yaml` at the repository root defines **one** Python web service using
 `rootDir: backend` (Python pinned to `3.12.10` via `PYTHON_VERSION`, since
 Django 6.1 requires Python 3.12+):
 
-- **`resolve-api`** (web): build
+- **`resolve-api`** (web, `plan: free`): build
   `pip install -r requirements.txt && python manage.py collectstatic --noinput`,
-  pre-deploy `python manage.py migrate --noinput`, start
-  `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT ...`, health check
-  `/health`.
-- **`resolve-worker`** (worker): start
-  `python manage.py process_tasks --loop --interval 5` — a persistent process
-  that keeps retrying failed emails/tasks with backoff. It does not run
-  migrations.
+  start `python manage.py migrate --noinput && gunicorn
+  config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --timeout 60
+  --access-logfile -`, health check `/health`. One Gunicorn worker is
+  intentional for Render Free's 512 MB memory limit; no extra workers or
+  threads are configured. There is **no Render worker**: background tasks run
+  in the scheduled GitHub Actions workflow instead (see below). Render Free
+  does not support `preDeployCommand`, so migrations run at start-up.
 
 Dashboard steps:
 
-1. Push the repo to GitHub/GitLab (not done in this workspace).
+1. Push the repo to GitHub (already done).
 2. In Render: **New → Blueprint**, select the repo, and apply `render.yaml`.
-   Render creates both services.
+   Render creates the single web service.
 3. For every `sync: false` variable in `render.yaml`, enter the values in the
-   Render dashboard (environment variables are shared by both services via the
-   YAML anchor; set them on each service or via a Render Environment Group).
-   Required values:
+   Render dashboard. Required values:
    - `DJANGO_SECRET_KEY` — random 50+ characters
    - `DJANGO_ALLOWED_HOSTS` — e.g. `resolve-api.onrender.com`
    - `DJANGO_CSRF_TRUSTED_ORIGINS` — e.g.
@@ -532,7 +561,8 @@ Dashboard steps:
    - `CORS_ALLOWED_ORIGINS` — your Vercel frontend origin(s), e.g.
      `https://your-app.vercel.app`
    - `FRONTEND_BASE_URL` — your Vercel frontend origin (used in reset links)
-   - `DATABASE_URL` — Supabase connection string (with `sslmode=require`)
+   - `DATABASE_URL` — Supabase Session Pooler connection string (port `5432`,
+     with `sslmode=require`)
    - `EMAIL_HOST`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`,
      `DJANGO_DEFAULT_FROM_EMAIL` — SMTP credentials (see below)
    - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_STORAGE_BUCKET_NAME`,
@@ -551,6 +581,50 @@ Dashboard steps:
    `python manage.py createsuperuser` (or `python manage.py seed_demo` only for
    non-production demos). `/admin/` is where failed `QueuedTask` rows can be
    inspected and requeued, or run `python manage.py retry_failed_tasks`.
+
+### GitHub Actions worker secrets
+
+`.github/workflows/process-tasks.yml` processes the queue every two hours
+(cron `17 */2 * * *`, 12 scheduled runs/day) and on manual dispatch. The
+scheduled job uses `actions/setup-python`'s `pip` cache keyed by
+`backend/requirements.txt` (`cache-dependency-path`). That cache covers pip's
+download cache only, not installed packages or a virtualenv, so `pip install`
+still runs on every job. Configure these under **Settings → Secrets and
+variables → Actions** in the GitHub repository:
+
+| Name | Kind | Purpose |
+|------|------|---------|
+| `DJANGO_SECRET_KEY` | **Secret** | Production Django secret (50+ random chars) so settings pass fail-fast validation |
+| `DATABASE_URL` | **Secret** | Supabase PostgreSQL connection string, including `sslmode=require` |
+| `EMAIL_HOST_PASSWORD` | **Secret** | SMTP password/API key (Resend initially) used to deliver reset emails |
+| `DJANGO_ALLOWED_HOSTS` | Variable | API hostname(s); required by production validation |
+| `FRONTEND_URL` | Variable | Vercel origin (no trailing slash); used for `CORS_ALLOWED_ORIGINS` and `DJANGO_CSRF_TRUSTED_ORIGINS` |
+| `EMAIL_HOST` | Variable | SMTP host (e.g. `smtp.resend.com`) |
+| `EMAIL_HOST_USER` | Variable | SMTP username (e.g. `resend`) |
+| `DJANGO_DEFAULT_FROM_EMAIL` | Variable | From address for reset emails |
+
+The worker deliberately does **not** receive S3 credentials, attachment
+settings, or the Render frontend/CSRF values beyond what Django's production
+validation requires: it only needs the database and SMTP. Non-secret values are
+repository **variables**; the three credentials are **secrets**. Do not
+hardcode any of them in the workflow.
+
+Use the Supabase **transaction pooler** connection string (port `6543`) for
+`DATABASE_URL` in GitHub Actions. GitHub-hosted runners may lack IPv6
+connectivity to Supabase's direct database host, and the pooler also matches
+the `DB_CONN_MAX_AGE=0` / `DISABLE_SERVER_SIDE_CURSORS=True` settings in the
+workflow.
+
+**Free-minute caveat:** GitHub bills each Actions job as whole minutes (minimum
+one minute). The two-hour schedule runs 12 times/day (about 360 runs/month, so
+at least ~360 billed minutes/month even if every run finishes in under a
+minute). Each job also has a 10-minute timeout, so a worst-case month could
+exceed the 2,000 minutes/month included with private repositories on GitHub
+Free. Do **not** assume the workflow is guaranteed to stay within the
+allowance: measure actual job runtime and billed usage after the first runs,
+and reduce the cadence or use a plan with more Actions minutes if needed.
+Public repositories get unlimited Actions minutes, but making this repository
+public solely for that reason is not recommended.
 
 HTTPS/security behind Render's proxy: `SECURE_PROXY_SSL_HEADER`
 (`X-Forwarded-Proto: https`) is enabled in production, `SECURE_SSL_REDIRECT`
@@ -605,6 +679,10 @@ Development defaults to `DJANGO_EMAIL_BACKEND=django.core.mail.backends.console.
 | `EMAIL_TIMEOUT` | `10` seconds |
 | `DJANGO_DEFAULT_FROM_EMAIL` | verified sender, e.g. `Resolve <support@yourdomain.com>` |
 | `FRONTEND_BASE_URL` | frontend origin used to build password-reset links |
+
+Resend (initial provider): `EMAIL_HOST=smtp.resend.com`, `EMAIL_PORT=587`,
+`EMAIL_HOST_USER=resend`, `EMAIL_HOST_PASSWORD=<Resend API key>`, TLS on, SSL
+off. The `DJANGO_DEFAULT_FROM_EMAIL` address/domain must be verified in Resend.
 
 Failed deliveries propagate (`fail_silently=False`): the task stays pending and
 retries with exponential backoff up to `max_attempts`, then becomes `failed`
@@ -665,6 +743,8 @@ must run before the web process starts (otherwise manifest lookups fail), and
 | `AWS_S3_SIGNATURE_VERSION` / `AWS_S3_ADDRESSING_STYLE` | `s3v4` / `path` | S3 compatibility |
 | `AWS_QUERYSTRING_EXPIRE` | `300` | Signed URL lifetime (seconds) |
 | `TASK_HANDLER_MODULES` | `accounts.tasks` | Comma-separated handler modules loaded by the worker |
+| `TASK_LEASE_SECONDS` | `900` | Age after which a `running` task is considered abandoned; keep above the worker job timeout |
+| `TASK_WORKER_ID` | hostname/pid | Optional identifier recorded on claimed tasks (the Actions workflow sets `gha-<run_id>`) |
 | `THROTTLE_AUTH_LOGIN` / `THROTTLE_AUTH_REGISTER` / `THROTTLE_AUTH_PASSWORD_RESET` | `10/min` / `10/hour` / `10/hour` | DRF scoped throttle rates |
 | `DJANGO_SECURE_SSL_REDIRECT` / `DJANGO_SECURE_HSTS_SECONDS` / `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS` / `DJANGO_SECURE_HSTS_PRELOAD` / `DJANGO_SECURE_REFERRER_POLICY` | `True` / `31536000` / `True` / `False` / `same-origin` | Production security overrides |
 
@@ -691,8 +771,26 @@ production):
   SMTP.
 - **Auth throttling** is per-process unless a shared Django cache backend is
   configured.
-- **Background worker is pull-based** (`process_tasks`); there is no WebSocket
-  push — the UI refreshes via TanStack Query polling/refetch.
+- **Background processing is pull-based** (`process_tasks`); there is no
+  WebSocket push — the UI refreshes via TanStack Query polling/refetch.
+- **Scheduled worker latency and reliability.** GitHub Actions runs every two
+  hours (cron `17 */2 * * *`, plus scheduler delay), so password-reset emails
+  can be delayed by up to roughly two hours or more. GitHub may skip or delay
+  scheduled runs under load, and disables schedules after prolonged repository
+  inactivity. A crashed run is recovered on a later run once its lease expires
+  (default 15 minutes, plus scheduler delay); tasks whose delivery outcome is
+  unknown are failed closed for manual review instead of being retried
+  automatically.
+- **GitHub Actions free-minute quota.** The two-hour schedule is about 360
+  runs/month, and actual billed usage depends on job runtime (each job is
+  billed in whole minutes, up to the 10-minute timeout). Measure after the
+  first runs; reduce the cadence or use a plan with more minutes if needed
+  (see the deployment section). Do not make the repository public solely for
+  Actions minutes.
+- **Render Free cold starts.** The free web service spins down after inactivity;
+  the first request after idle can take tens of seconds. Render Free also has
+  0.1 CPU / 512 MB and no `preDeployCommand`, so migrations run at start-up and
+  long-running requests should be avoided.
 - **Attachments on local disk** (`FileSystemStorage`) are suitable only for
   local dev/single host; production must set `USE_S3_STORAGE=True` and a private
   bucket because Render's local filesystem is ephemeral. Downloads always go
