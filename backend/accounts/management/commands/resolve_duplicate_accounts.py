@@ -13,14 +13,12 @@ from django.db import transaction
 from django.db.models import Count
 from django.db.models.functions import Lower
 
+from accounts.account_cleanup import (
+    account_deletion_blockers,
+    delete_account_with_owned_empty_orgs,
+)
 from accounts.models import User
-from audit.models import AuditLog
-from conversations.models import Message
-from customers.models import Customer
-from notifications.models import Notification
 from organizations.models import Organization, OrganizationMember
-from teams.models import Team, TeamMember
-from tickets.models import Ticket
 
 
 class Command(BaseCommand):
@@ -94,7 +92,7 @@ class Command(BaseCommand):
                 for duplicate in duplicates
             ]
             for duplicate in locked_duplicates:
-                problems = self._deletion_blockers(duplicate)
+                problems = account_deletion_blockers(duplicate)
                 if problems:
                     raise CommandError(
                         f"Refusing to delete user {duplicate.id} ({duplicate.email}): "
@@ -102,7 +100,10 @@ class Command(BaseCommand):
                         + ". Resolve this account manually."
                     )
             for duplicate in locked_duplicates:
-                self._delete_duplicate(duplicate)
+                list(
+                    Organization.objects.select_for_update().filter(owner=duplicate)
+                )
+                delete_account_with_owned_empty_orgs(duplicate)
         self.stdout.write(
             self.style.SUCCESS(
                 f"Kept user {keep.id} ({keep.email}) and deleted "
@@ -137,7 +138,7 @@ class Command(BaseCommand):
             )
         )
         for user in group["users"]:
-            blockers = self._deletion_blockers(user)
+            blockers = account_deletion_blockers(user)
             if user.id == keep_id:
                 status = "would keep"
             elif blockers:
@@ -171,75 +172,3 @@ class Command(BaseCommand):
                     "    owned organizations: "
                     + ", ".join(f"{o.name} [{o.id}]" for o in owned)
                 )
-
-    def _deletion_blockers(self, user):
-        """Return reasons this account must not be deleted automatically."""
-        blockers = []
-        if user.is_platform_admin or user.is_superuser or user.is_staff:
-            blockers.append("privileged account")
-        if Ticket.objects.filter(requested_by=user).exists():
-            blockers.append("has requested tickets")
-        if Ticket.objects.filter(assigned_agent=user).exists():
-            blockers.append("has assigned tickets")
-        if Message.objects.filter(author=user).exists():
-            blockers.append("has authored messages")
-        if Customer.objects.filter(user=user).exists():
-            blockers.append("has linked customer profile(s)")
-        if TeamMember.objects.filter(user=user).exists():
-            blockers.append("has team memberships")
-        if Team.objects.filter(manager=user).exists():
-            blockers.append("manages a team")
-        if Notification.objects.filter(recipient=user).exists():
-            blockers.append("has notifications")
-        if AuditLog.objects.filter(actor=user).exists():
-            blockers.append("has audit log entries as actor")
-
-        # Every membership must be in an organization owned by this account
-        # and containing nothing except this account's empty onboarding data.
-        for membership in OrganizationMember.objects.filter(user=user).select_related(
-            "organization"
-        ):
-            org = membership.organization
-            if org.owner_id != user.id:
-                blockers.append(f"member of shared organization {org.name!r}")
-                continue
-            if org.memberships.exclude(user=user).exists():
-                blockers.append(f"organization {org.name!r} has other members")
-            if org.customers.exists():
-                blockers.append(f"organization {org.name!r} has customers")
-            if org.tickets.exists():
-                blockers.append(f"organization {org.name!r} has tickets")
-            if org.teams.exists():
-                blockers.append(f"organization {org.name!r} has teams")
-            if org.categories.exists():
-                blockers.append(f"organization {org.name!r} has ticket categories")
-            if org.audit_entries.exists():
-                blockers.append(f"organization {org.name!r} has audit log entries")
-            if org.notifications.exists():
-                blockers.append(f"organization {org.name!r} has notifications")
-
-        # Owned organizations without a membership row still need the same check.
-        for org in Organization.objects.filter(owner=user):
-            if org.memberships.exclude(user=user).exists():
-                blockers.append(f"organization {org.name!r} has other members")
-            if org.customers.exists():
-                blockers.append(f"organization {org.name!r} has customers")
-            if org.tickets.exists():
-                blockers.append(f"organization {org.name!r} has tickets")
-            if org.teams.exists():
-                blockers.append(f"organization {org.name!r} has teams")
-            if org.categories.exists():
-                blockers.append(f"organization {org.name!r} has ticket categories")
-            if org.audit_entries.exists():
-                blockers.append(f"organization {org.name!r} has audit log entries")
-            if org.notifications.exists():
-                blockers.append(f"organization {org.name!r} has notifications")
-        # Preserve order while removing duplicate messages.
-        return list(dict.fromkeys(blockers))
-
-    def _delete_duplicate(self, user):
-        for org in Organization.objects.filter(owner=user):
-            # Safety checks ran inside the transaction; delete the empty
-            # personal onboarding organization, then the duplicate user.
-            org.delete()
-        user.delete()

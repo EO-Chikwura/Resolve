@@ -43,12 +43,19 @@ class RegisterSerializer(serializers.Serializer):
             email=validated_data["email"],
             password=validated_data["password"],
             full_name=validated_data["full_name"],
+            staff_onboarding=validated_data.get("staff_onboarding", False),
         )
 
 
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
     password = serializers.CharField(required=True, write_only=True)
+    portal = serializers.ChoiceField(
+        choices=("staff", "customer"),
+        required=False,
+        default="staff",
+        help_text="Portal being signed in to: staff or customer.",
+    )
 
     def validate_email(self, value):
         return value.strip().lower()

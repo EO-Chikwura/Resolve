@@ -36,21 +36,15 @@ export async function fetchMemberships(): Promise<Membership[]> {
 }
 
 /**
- * Decide where an account should land right after authenticating:
- * staff/agents go to the staff workspace, customers to the customer portal.
+ * Decide where a staff-portal account should land right after authenticating:
+ * staff/agents go to the staff workspace, while accounts with no organization
+ * yet (fresh staff sign-up) go to onboarding on /organizations. This never
+ * redirects to the customer portal; portal eligibility is enforced by the
+ * backend before a token is issued.
  * The memberships are cached under the shared query key so the layout guards
  * reuse the result instead of issuing a second request.
  */
-/**
- * Decide where an account should land right after authenticating:
- * - staff/agents → the staff workspace
- * - accounts with no organization yet (fresh staff sign-up) → onboarding on
- *   /organizations so they can create their first organization
- * - customer-only accounts → the customer portal
- * The memberships are cached under the shared query key so the layout guards
- * reuse the result instead of issuing a second request.
- */
-export async function resolvePostLoginPath(
+export async function resolveStaffPostLoginPath(
   queryClient: QueryClient,
   user: SessionUser | null | undefined,
   fallback: string,
@@ -62,7 +56,7 @@ export async function resolvePostLoginPath(
     });
     if (hasStaffAccess(user, memberships)) return "/dashboard";
     if (memberships.length === 0) return "/organizations";
-    return "/portal/tickets";
+    return fallback;
   } catch {
     // If memberships can't be loaded right now, let the route guards decide
     // with a safe default instead of blocking the login.

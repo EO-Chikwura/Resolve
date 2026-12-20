@@ -1,49 +1,62 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useMutation } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { resolvePostLoginPath } from "@/lib/session";
+import {
+  getLoginErrorMessage,
+  getPortalMismatch,
+  type PortalMismatch,
+} from "@/lib/errors";
+import { portalLoginPath } from "@/lib/portal";
+import { PortalLoginError } from "@/components/auth/PortalLoginError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { AlertCircle, ArrowRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 
 export function PortalLogin() {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
   const { login: authLogin } = useAuth();
   const [error, setError] = useState("");
+  const [mismatch, setMismatch] = useState<PortalMismatch | null>(null);
   const [loading, setLoading] = useState(false);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => searchParams.get("email") ?? "");
   const [password, setPassword] = useState("");
 
   const login = useMutation({
     mutationFn: async () => {
-      const res = await api.post("/api/auth/login/", { email, password });
+      const res = await api.post("/api/auth/login/", {
+        email,
+        password,
+        portal: "customer",
+      });
       return res.data;
     },
-    onSuccess: async (data) => {
+    onSuccess: (data) => {
       authLogin(data.token, data.user);
-      // Staff credentials entered on the customer login page still go to the
-      // staff workspace; customers stay in the portal.
-      const destination = await resolvePostLoginPath(
-        queryClient,
-        data.user,
-        data.user?.is_platform_admin ? "/dashboard" : "/portal/tickets",
-      );
-      navigate(destination);
+      // Customer-portal credentials always land in the portal; the backend
+      // rejects staff-only accounts before a token is issued.
+      navigate("/portal/tickets");
     },
-    onError: () => {
+    onError: (err) => {
+      const portalMismatch = getPortalMismatch(err);
+      setMismatch(portalMismatch);
+      setError(
+        portalMismatch ? "" : getLoginErrorMessage(err),
+      );
+    },
+    onSettled: () => {
       setLoading(false);
-      setError("Invalid email or password.");
     },
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setMismatch(null);
     setLoading(true);
     login.mutate();
   };
@@ -56,11 +69,11 @@ export function PortalLogin() {
           <CardDescription>View and manage your support tickets</CardDescription>
         </CardHeader>
         <CardContent>
-          {error && (
-            <div className="mb-4 p-3 rounded-md bg-rose-900/30 border border-rose-800 text-rose-400 text-sm flex items-center gap-2">
-              <AlertCircle className="h-4 w-4" /> {error}
-            </div>
-          )}
+          <PortalLoginError
+            message={mismatch?.message ?? error}
+            email={email}
+            suggestedPortal={mismatch?.suggestedPortal ?? null}
+          />
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="email">Email address</Label>
@@ -82,7 +95,12 @@ export function PortalLogin() {
           </p>
         </CardContent>
         <CardFooter className="flex justify-center text-xs text-neutral-500">
-          <a href="/login" className="text-brand-400 hover:underline">Staff sign in</a>
+          <a
+            href={portalLoginPath("staff", email)}
+            className="text-brand-400 hover:underline"
+          >
+            Staff sign in
+          </a>
         </CardFooter>
       </Card>
     </div>

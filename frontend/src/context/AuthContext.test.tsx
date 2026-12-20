@@ -141,6 +141,30 @@ describe("AuthContext", () => {
     expect(queryClient.getQueryData(["portal-tickets"])).toBeUndefined();
   });
 
+  it("returns portal users to the portal login when the session ends", async () => {
+    const user = userEvent.setup();
+    storage.setItem("resolve_token", "abc123");
+    storage.setItem("resolve_user", JSON.stringify(userFixture));
+    window.history.pushState({}, "", "/portal/tickets");
+
+    try {
+      renderWithProviders(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+
+      await user.click(screen.getByRole("button", { name: "logout" }));
+      await waitFor(() => {
+        expect(screen.getByTestId("user")).toHaveTextContent("anonymous");
+      });
+      expect(storage.getItem("resolve_token")).toBeNull();
+      expect(navSpy.mock.calls[0][0]).toBe("/portal/login");
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+
   it("still clears the local session when the logout request fails", async () => {
     const user = userEvent.setup();
     apiMock.post.mockRejectedValue(new Error("network down"));

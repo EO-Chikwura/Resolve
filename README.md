@@ -402,7 +402,7 @@ filters where noted.
 |--------|------|-------|
 | POST | `/register/` | Create account (staff signup) |
 | POST | `/register/customer/` | Atomic customer signup (user + org + customer profile + `customer` role) |
-| POST | `/login/` | Returns `{token, user}` |
+| POST | `/login/` | Body: `{email, password, portal}` where `portal` is `staff` or `customer`. Returns `{token, user}` or a generic 401; returns 403 `portal_mismatch` (no token) when the account belongs to the other portal. |
 | POST | `/logout/` | Deletes all API tokens for the user (server-side revocation) |
 | GET  | `/me/` | Current user |
 | POST | `/change-password/` | |

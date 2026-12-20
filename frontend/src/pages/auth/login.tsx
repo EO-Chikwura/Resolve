@@ -1,43 +1,62 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { resolvePostLoginPath } from "@/lib/session";
+import { resolveStaffPostLoginPath } from "@/lib/session";
+import {
+  getLoginErrorMessage,
+  getPortalMismatch,
+  type PortalMismatch,
+} from "@/lib/errors";
+import { portalLoginPath } from "@/lib/portal";
+import { PortalLoginError } from "@/components/auth/PortalLoginError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { AlertCircle, ArrowRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { login: authLogin } = useAuth();
   const [error, setError] = useState("");
+  const [mismatch, setMismatch] = useState<PortalMismatch | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => searchParams.get("email") ?? "");
   const [password, setPassword] = useState("");
 
   const login = useMutation({
     mutationFn: async () => {
-      const res = await api.post("/api/auth/login/", { email, password });
+      const res = await api.post("/api/auth/login/", {
+        email,
+        password,
+        portal: "staff",
+      });
       return res.data;
     },
     onSuccess: async (data) => {
       authLogin(data.token, data.user);
-      // Staff land in the workspace; customer accounts are sent to the portal
-      // instead of the staff dashboard.
-      const destination = await resolvePostLoginPath(
+      // Staff credentials stay in the staff workspace; the backend rejects
+      // customer-only accounts before a token is issued.
+      const destination = await resolveStaffPostLoginPath(
         queryClient,
         data.user,
-        "/dashboard",
+        "/organizations",
       );
       navigate(destination);
     },
-    onError: () => {
-      setError("Invalid email or password.");
+    onError: (err) => {
+      const portalMismatch = getPortalMismatch(err);
+      setMismatch(portalMismatch);
+      setError(
+        portalMismatch ? "" : getLoginErrorMessage(err),
+      );
+    },
+    onSettled: () => {
       setLoading(false);
     },
   });
@@ -45,6 +64,7 @@ export function LoginPage() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setMismatch(null);
     setLoading(true);
     login.mutate();
   };
@@ -57,11 +77,11 @@ export function LoginPage() {
           <CardDescription>Access your support workspace</CardDescription>
         </CardHeader>
         <CardContent>
-          {error && (
-            <div className="mb-4 p-3 rounded-md bg-rose-900/30 border border-rose-800 text-rose-400 text-sm flex items-center gap-2">
-              <AlertCircle className="h-4 w-4" /> {error}
-            </div>
-          )}
+          <PortalLoginError
+            message={mismatch?.message ?? error}
+            email={email}
+            suggestedPortal={mismatch?.suggestedPortal ?? null}
+          />
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="email">Email address</Label>
@@ -114,7 +134,10 @@ export function LoginPage() {
           <div className="w-full border-t border-neutral-800 pt-3 text-center">
             <p className="text-neutral-400">Are you a customer?</p>
             <p className="mt-1">
-              <a href="/portal/login" className="text-brand-400 hover:underline">
+              <a
+                href={portalLoginPath("customer", email)}
+                className="text-brand-400 hover:underline"
+              >
                 Customer sign in
               </a>
               {" · "}

@@ -58,6 +58,13 @@ class User(AbstractBaseUser, PermissionsMixin):
         default=False,
         help_text="Can access the Django admin site.",
     )
+    staff_onboarding = models.BooleanField(
+        default=False,
+        help_text=(
+            "Set only when the account was created through the staff sign-up "
+            "flow and has not completed organization onboarding yet."
+        ),
+    )
     is_active = models.BooleanField(default=True)
     date_joined = models.DateTimeField(default=timezone.now)
     last_login = models.DateTimeField(null=True, blank=True)

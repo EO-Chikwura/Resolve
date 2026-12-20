@@ -77,6 +77,11 @@ class OrganizationCreateSerializer(serializers.ModelSerializer):
                 role=OrganizationMember.Role.OWNER,
                 invited_by=user,
             )
+            # Creating the first organization completes staff onboarding; from
+            # here on staff portal access comes from the explicit owner role.
+            if getattr(user, "staff_onboarding", False):
+                user.staff_onboarding = False
+                user.save(update_fields=["staff_onboarding"])
         return organization
 
 

@@ -311,8 +311,12 @@ class EmailNormalizationTests(APITestCase):
         self.assertEqual(Customer.objects.count(), 0)
 
     def test_login_accepts_different_email_case(self):
-        User.objects.create_user(
+        user = User.objects.create_user(
             email="login@example.com", full_name="Login User", password="StrongPass123!"
+        )
+        org = Organization.objects.create(name="Case Login Org", owner=user)
+        OrganizationMember.objects.create(
+            user=user, organization=org, role=OrganizationMember.Role.OWNER
         )
         resp = self.client.post(
             "/api/auth/login/",
@@ -327,6 +331,10 @@ class EmailNormalizationTests(APITestCase):
         legacy = User(email="Legacy@Example.com", full_name="Legacy User")
         legacy.set_password("StrongPass123!")
         legacy.save()
+        org = Organization.objects.create(name="Legacy Login Org", owner=legacy)
+        OrganizationMember.objects.create(
+            user=legacy, organization=org, role=OrganizationMember.Role.OWNER
+        )
         resp = self.client.post(
             "/api/auth/login/",
             {"email": "legacy@example.com", "password": "StrongPass123!"},
@@ -650,3 +658,610 @@ class ResolveDuplicateAccountsCommandTests(TestCase):
             self._run(email="olachikwura@gmail.com", keep_id=staff.id, apply=True)
         self.assertTrue(User.objects.filter(id=dup.id).exists())
         self.assertTrue(Organization.objects.filter(id=org.id).exists())
+
+
+class DeleteAccountByEmailCommandTests(TestCase):
+    def _make_user(self, email, full_name="Test User", with_empty_org=False, **extra):
+        user = User(email=email, full_name=full_name, **extra)
+        user.set_password("StrongPass123!")
+        user.save()
+        if with_empty_org:
+            org = Organization.objects.create(name=f"{full_name} Org", owner=user)
+            OrganizationMember.objects.create(
+                user=user,
+                organization=org,
+                role=OrganizationMember.Role.OWNER,
+            )
+        return user
+
+    def _run(self, **options):
+        from io import StringIO
+        from django.core.management import call_command
+
+        out = StringIO()
+        call_command("delete_account_by_email", stdout=out, **options)
+        return out.getvalue()
+
+    def test_dry_run_previews_without_deleting(self):
+        target = self._make_user(
+            "olachikwura@gmail.com", "Target User", with_empty_org=True
+        )
+        other = self._make_user(
+            "other@example.com", "Other User", with_empty_org=True
+        )
+        output = self._run(email="OLACHIKWURA@gmail.com")
+        self.assertIn("Target account", output)
+        self.assertIn(f"id={target.id}", output)
+        self.assertIn("Dry run only", output)
+        self.assertIn("delete empty owned onboarding organization", output)
+        self.assertIn("delete user", output)
+        self.assertTrue(User.objects.filter(id=target.id).exists())
+        self.assertTrue(Organization.objects.filter(owner=target).exists())
+        self.assertTrue(User.objects.filter(id=other.id).exists())
+        self.assertTrue(Organization.objects.filter(owner=other).exists())
+
+    def test_apply_deletes_only_target_and_empty_org(self):
+        target = self._make_user(
+            "olachikwura@gmail.com", "Target User", with_empty_org=True
+        )
+        other = self._make_user(
+            "other@example.com", "Other User", with_empty_org=True
+        )
+        other_org = Organization.objects.get(owner=other)
+        Token.objects.create(user=target)
+        output = self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertIn("Deleted account", output)
+        self.assertFalse(User.objects.filter(id=target.id).exists())
+        self.assertFalse(Organization.objects.filter(owner_id=target.id).exists())
+        self.assertFalse(
+            OrganizationMember.objects.filter(user_id=target.id).exists()
+        )
+        self.assertTrue(User.objects.filter(id=other.id).exists())
+        self.assertTrue(Organization.objects.filter(id=other_org.id).exists())
+
+    def test_refuses_when_no_account_matches(self):
+        from django.core.management.base import CommandError
+
+        self._make_user("someone@example.com", "Someone")
+        with self.assertRaisesMessage(CommandError, "No account found"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+
+    def test_refuses_when_multiple_case_insensitive_matches(self):
+        from django.core.management.base import CommandError
+
+        first = self._make_user("olachikwura@gmail.com", "First")
+        second = self._make_user("Olachikwura@gmail.com", "Second")
+        with self.assertRaisesMessage(CommandError, "Multiple accounts"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertTrue(User.objects.filter(id=first.id).exists())
+        self.assertTrue(User.objects.filter(id=second.id).exists())
+
+    def test_refuses_apply_when_target_has_customer_data(self):
+        from django.core.management.base import CommandError
+
+        target = self._make_user(
+            "olachikwura@gmail.com", "Target User", with_empty_org=True
+        )
+        org = Organization.objects.get(owner=target)
+        customer = Customer.objects.create(
+            organization=org,
+            user=target,
+            name="Target User",
+            email="olachikwura@gmail.com",
+        )
+        dry_run = self._run(email="olachikwura@gmail.com")
+        self.assertIn("Deletion blockers", dry_run)
+        self.assertIn("linked customer profile", dry_run)
+        self.assertIn("has customers", dry_run)
+        self.assertIn("deletion would be refused", dry_run)
+
+        with self.assertRaisesMessage(CommandError, "Refusing to delete account"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertTrue(User.objects.filter(id=target.id).exists())
+        self.assertTrue(Organization.objects.filter(id=org.id).exists())
+        self.assertTrue(Customer.objects.filter(id=customer.id).exists())
+
+    def test_refuses_apply_when_target_is_member_of_shared_org(self):
+        from django.core.management.base import CommandError
+
+        target = self._make_user("olachikwura@gmail.com", "Target User")
+        owner = self._make_user("owner@example.com", "Owner")
+        shared = Organization.objects.create(name="Shared Org", owner=owner)
+        OrganizationMember.objects.create(
+            user=target,
+            organization=shared,
+            role=OrganizationMember.Role.CUSTOMER,
+        )
+        with self.assertRaisesMessage(CommandError, "shared organization"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertTrue(User.objects.filter(id=target.id).exists())
+        self.assertTrue(Organization.objects.filter(id=shared.id).exists())
+        self.assertTrue(
+            OrganizationMember.objects.filter(user=target, organization=shared).exists()
+        )
+
+    def test_refuses_apply_for_privileged_account(self):
+        from django.core.management.base import CommandError
+
+        target = self._make_user(
+            "olachikwura@gmail.com", "Staff User", is_staff=True
+        )
+        with self.assertRaisesMessage(CommandError, "privileged account"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertTrue(User.objects.filter(id=target.id).exists())
+
+    def test_refuses_apply_when_target_invited_members(self):
+        from django.core.management.base import CommandError
+
+        target = self._make_user("olachikwura@gmail.com", "Target User")
+        owner = self._make_user("owner@example.com", "Owner")
+        invited = self._make_user("invited@example.com", "Invited")
+        org = Organization.objects.create(name="Shared Org", owner=owner)
+        OrganizationMember.objects.create(
+            user=invited,
+            organization=org,
+            role=OrganizationMember.Role.AGENT,
+            invited_by=target,
+        )
+        with self.assertRaisesMessage(CommandError, "sent organization invitations"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertTrue(User.objects.filter(id=target.id).exists())
+        self.assertTrue(
+            OrganizationMember.objects.filter(user=invited, invited_by=target).exists()
+        )
+
+    def test_refuses_apply_when_target_uploaded_attachments(self):
+        from django.core.management.base import CommandError
+        from conversations.models import Attachment, Message
+
+        target = self._make_user("olachikwura@gmail.com", "Target User")
+        owner = self._make_user("owner@example.com", "Owner")
+        org = Organization.objects.create(name="Other Org", owner=owner)
+        customer = Customer.objects.create(
+            organization=org, name="Customer", email="customer@example.com"
+        )
+        ticket = Ticket.objects.create(
+            organization=org,
+            customer=customer,
+            subject="Existing ticket",
+            description="Keep this ticket.",
+        )
+        message = Message.objects.create(ticket=ticket, author=owner, body="Hello")
+        attachment = Attachment.objects.create(
+            message=message,
+            ticket=ticket,
+            file="attachments/test.txt",
+            filename="test.txt",
+            content_type="text/plain",
+            size=3,
+            uploaded_by=target,
+        )
+        with self.assertRaisesMessage(CommandError, "uploaded attachments"):
+            self._run(email="olachikwura@gmail.com", apply=True)
+        self.assertTrue(User.objects.filter(id=target.id).exists())
+        self.assertTrue(Attachment.objects.filter(id=attachment.id).exists())
+        self.assertTrue(Ticket.objects.filter(id=ticket.id).exists())
+
+
+class PortalLoginTests(APITestCase):
+    password = "StrongPass123!"
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def _make_user(self, email, full_name="Portal User"):
+        return User.objects.create_user(
+            email=email, full_name=full_name, password=self.password
+        )
+
+    def _add_staff_role(self, user, name="Staff Org"):
+        org = Organization.objects.create(name=name, owner=user)
+        OrganizationMember.objects.create(
+            user=user,
+            organization=org,
+            role=OrganizationMember.Role.OWNER,
+        )
+        return org
+
+    def _add_customer_role(self, user, name="Customer Org"):
+        org = Organization.objects.create(name=name)
+        OrganizationMember.objects.create(
+            user=user,
+            organization=org,
+            role=OrganizationMember.Role.CUSTOMER,
+        )
+        customer = Customer.objects.create(
+            organization=org,
+            user=user,
+            name=user.full_name,
+            email=user.email,
+        )
+        return org, customer
+
+    def _login(self, email, portal, password=None):
+        return self.client.post(
+            "/api/auth/login/",
+            {
+                "email": email,
+                "password": password or self.password,
+                "portal": portal,
+            },
+            format="json",
+        )
+
+    def test_staff_only_account_cannot_sign_in_to_customer_portal(self):
+        user = self._make_user("staff-only@example.com", "Staff Only")
+        self._add_staff_role(user)
+        resp = self._login(user.email, "customer")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_mismatch")
+        self.assertEqual(resp.data["portal"], "customer")
+        self.assertEqual(resp.data["suggested_portal"], "staff")
+        self.assertIn("registered for the staff portal", resp.data["detail"])
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_only_account_cannot_sign_in_to_staff_portal(self):
+        user = self._make_user("customer-only@example.com", "Customer Only")
+        self._add_customer_role(user)
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_mismatch")
+        self.assertEqual(resp.data["portal"], "staff")
+        self.assertEqual(resp.data["suggested_portal"], "customer")
+        self.assertIn("registered for the customer portal", resp.data["detail"])
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_can_sign_in_to_customer_portal(self):
+        user = self._make_user("customer@example.com", "Customer")
+        self._add_customer_role(user)
+        resp = self._login(user.email, "customer")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(resp.data["user"]["email"], user.email)
+        self.assertTrue(resp.data["token"])
+        self.assertTrue(Token.objects.filter(user=user).exists())
+
+    def test_staff_can_sign_in_to_staff_portal(self):
+        user = self._make_user("staff@example.com", "Staff")
+        self._add_staff_role(user)
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(resp.data["user"]["email"], user.email)
+        self.assertTrue(resp.data["token"])
+        self.assertTrue(Token.objects.filter(user=user).exists())
+
+    def test_account_with_both_permissions_can_use_either_portal(self):
+        user = self._make_user("dual@example.com", "Dual User")
+        self._add_staff_role(user, "Dual Staff Org")
+        self._add_customer_role(user, "Dual Customer Org")
+
+        staff_resp = self._login(user.email, "staff")
+        self.assertEqual(staff_resp.status_code, status.HTTP_200_OK, staff_resp.data)
+        self.assertTrue(staff_resp.data["token"])
+
+        Token.objects.filter(user=user).delete()
+        customer_resp = self._login(user.email, "customer")
+        self.assertEqual(
+            customer_resp.status_code, status.HTTP_200_OK, customer_resp.data
+        )
+        self.assertTrue(customer_resp.data["token"])
+        self.assertEqual(customer_resp.data["user"]["email"], user.email)
+
+    def test_invalid_password_is_generic_on_either_portal(self):
+        staff = self._make_user("staff-badpass@example.com", "Staff Badpass")
+        self._add_staff_role(staff)
+        customer = self._make_user("customer-badpass@example.com", "Customer Badpass")
+        self._add_customer_role(customer)
+
+        cases = [
+            (staff.email, "customer"),
+            (staff.email, "staff"),
+            (customer.email, "staff"),
+            (customer.email, "customer"),
+        ]
+        for email, portal in cases:
+            with self.subTest(email=email, portal=portal):
+                resp = self._login(email, portal, password="WrongPass123!")
+                self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+                self.assertEqual(resp.data, {"detail": "Invalid email or password."})
+                self.assertNotIn("code", resp.data)
+        self.assertEqual(Token.objects.count(), 0)
+
+    def test_unknown_email_is_generic_on_either_portal(self):
+        for portal in ("staff", "customer"):
+            with self.subTest(portal=portal):
+                resp = self._login("nobody@example.com", portal)
+                self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+                self.assertEqual(resp.data, {"detail": "Invalid email or password."})
+                self.assertNotIn("code", resp.data)
+        self.assertEqual(Token.objects.count(), 0)
+
+    def test_customer_token_cannot_access_staff_endpoints(self):
+        user = self._make_user("customer-guard@example.com", "Customer Guard")
+        org, customer = self._add_customer_role(user)
+        login = self._login(user.email, "customer")
+        self.assertEqual(login.status_code, status.HTTP_200_OK, login.data)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {login.data['token']}")
+
+        staff_endpoints = [
+            "/api/tickets/dashboard/stats/",
+            f"/api/organizations/{org.id}/customers/",
+            f"/api/organizations/{org.id}/teams/",
+            "/api/audit/",
+        ]
+        for url in staff_endpoints:
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_portal_login_preserves_tenant_isolation(self):
+        staff_a = self._make_user("staff-a@example.com", "Staff A")
+        org_a = self._add_staff_role(staff_a, "Tenant A")
+        staff_b = self._make_user("staff-b@example.com", "Staff B")
+        org_b = self._add_staff_role(staff_b, "Tenant B")
+        customer_b = Customer.objects.create(
+            organization=org_b, name="B Customer", email="b-customer@example.com"
+        )
+        Ticket.objects.create(
+            organization=org_b,
+            customer=customer_b,
+            subject="Tenant B ticket",
+            description="Should not be visible to Tenant A.",
+        )
+
+        login = self._login(staff_a.email, "staff")
+        self.assertEqual(login.status_code, status.HTTP_200_OK, login.data)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {login.data['token']}")
+
+        other_customers = self.client.get(
+            f"/api/organizations/{org_b.id}/customers/"
+        )
+        self.assertEqual(other_customers.status_code, status.HTTP_403_FORBIDDEN)
+        tickets = self.client.get("/api/tickets/")
+        self.assertEqual(tickets.status_code, status.HTTP_200_OK)
+        self.assertEqual(tickets.data["results"], [])
+        self.assertEqual(org_a.id, staff_a.get_organization_ids()[0])
+
+    def _register_staff(self, email="new-staff@example.com", full_name="New Staff"):
+        resp = self.client.post(
+            "/api/auth/register/",
+            {
+                "email": email,
+                "full_name": full_name,
+                "password": self.password,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        return User.objects.get(email=email), resp
+
+    def _register_customer(
+        self, email="registered-customer@example.com", full_name="Registered Customer"
+    ):
+        resp = self.client.post(
+            "/api/auth/register/customer/",
+            {
+                "email": email,
+                "full_name": full_name,
+                "password": self.password,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        user = User.objects.get(email=email)
+        membership = OrganizationMember.objects.get(user=user)
+        customer = Customer.objects.get(user=user)
+        Token.objects.filter(user=user).delete()
+        return user, membership, customer
+
+    def test_staff_onboarding_account_can_sign_in_to_staff_portal(self):
+        user, _ = self._register_staff()
+        self.assertTrue(user.staff_onboarding)
+        Token.objects.filter(user=user).delete()
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertTrue(resp.data["token"])
+        self.assertTrue(Token.objects.filter(user=user).exists())
+
+    def test_staff_onboarding_flag_is_cleared_after_creating_first_organization(self):
+        user, registration = self._register_staff("onboarded-staff@example.com")
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Token {registration.data['token']}"
+        )
+        created = self.client.post(
+            "/api/organizations/", {"name": "Onboarding Org"}, format="json"
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        user.refresh_from_db()
+        self.assertFalse(user.staff_onboarding)
+        self.assertTrue(
+            OrganizationMember.objects.filter(
+                user=user,
+                organization_id=created.data["id"],
+                role=OrganizationMember.Role.OWNER,
+                is_active=True,
+            ).exists()
+        )
+
+        Token.objects.filter(user=user).delete()
+        self.client.credentials()
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertTrue(resp.data["token"])
+
+    def test_ordinary_account_without_membership_cannot_sign_in_to_staff_portal(self):
+        user = self._make_user("ordinary@example.com", "Ordinary")
+        self.assertFalse(user.staff_onboarding)
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_registration_account_without_membership_or_profile_cannot_staff_login(self):
+        user, membership, customer = self._register_customer(
+            "stripped-customer@example.com"
+        )
+        self.assertFalse(user.staff_onboarding)
+        customer.delete()
+        membership.delete()
+        self.assertFalse(OrganizationMember.objects.filter(user=user).exists())
+        self.assertFalse(Customer.objects.filter(user=user).exists())
+
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_account_with_missing_profile_cannot_sign_in_to_staff_portal(self):
+        user, _, customer = self._register_customer("no-profile@example.com")
+        customer.delete()
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_account_with_inactive_membership_cannot_sign_in_to_staff_portal(self):
+        user, membership, _ = self._register_customer("inactive-membership@example.com")
+        OrganizationMember.objects.filter(id=membership.id).update(is_active=False)
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_account_without_membership_but_with_profile_cannot_staff_login(self):
+        user, membership, _ = self._register_customer("no-membership@example.com")
+        membership.delete()
+        self.assertTrue(Customer.objects.filter(user=user).exists())
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_staff_onboarding_account_with_existing_membership_cannot_use_exception(self):
+        user, _ = self._register_staff("partial-staff@example.com")
+        org = Organization.objects.create(name="Partial Org", owner=user)
+        OrganizationMember.objects.create(
+            user=user,
+            organization=org,
+            role=OrganizationMember.Role.AGENT,
+            is_active=False,
+        )
+        Token.objects.filter(user=user).delete()
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_staff_onboarding_account_with_customer_profile_cannot_use_exception(self):
+        user, _ = self._register_staff("staff-with-profile@example.com")
+        org = Organization.objects.create(name="Profile Org")
+        Customer.objects.create(
+            organization=org,
+            user=user,
+            name=user.full_name,
+            email=user.email,
+        )
+        Token.objects.filter(user=user).delete()
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_staff_onboarding_flag_cannot_be_self_assigned_via_profile_patch(self):
+        user = self._make_user("self-assign@example.com", "Self Assign")
+        token = Token.objects.create(user=user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+        resp = self.client.patch(
+            "/api/auth/me/", {"staff_onboarding": True}, format="json"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        user.refresh_from_db()
+        self.assertFalse(user.staff_onboarding)
+        self.client.credentials()
+        Token.objects.filter(user=user).delete()
+
+        login = self._login(user.email, "staff")
+        self.assertEqual(login.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(login.data["code"], "portal_not_available")
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_customer_eligibility_never_trusts_matching_email_alone(self):
+        user = self._make_user("email-match@example.com", "Email Match")
+        org = Organization.objects.create(name="Email Match Org")
+        OrganizationMember.objects.create(
+            user=user,
+            organization=org,
+            role=OrganizationMember.Role.CUSTOMER,
+        )
+        # A customer profile with the same email but no linked user is not enough.
+        Customer.objects.create(
+            organization=org,
+            user=None,
+            name="Email Match",
+            email=user.email,
+        )
+        resp = self._login(user.email, "customer")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_inactive_customer_membership_or_profile_is_not_eligible(self):
+        for deactivate in ("membership", "profile"):
+            with self.subTest(deactivate=deactivate):
+                user = self._make_user(
+                    f"inactive-{deactivate}@example.com", "Inactive Customer"
+                )
+                org, customer = self._add_customer_role(user, f"Inactive {deactivate}")
+                if deactivate == "membership":
+                    OrganizationMember.objects.filter(
+                        user=user, organization=org
+                    ).update(is_active=False)
+                else:
+                    Customer.objects.filter(id=customer.id).update(is_active=False)
+
+                resp = self._login(user.email, "customer")
+                self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(resp.data["code"], "portal_not_available")
+                self.assertNotIn("token", resp.data)
+                self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_inactive_staff_membership_is_not_eligible_for_staff_portal(self):
+        user = self._make_user("inactive-staff@example.com", "Inactive Staff")
+        org = Organization.objects.create(name="Inactive Staff Org", owner=user)
+        OrganizationMember.objects.create(
+            user=user,
+            organization=org,
+            role=OrganizationMember.Role.OWNER,
+            is_active=False,
+        )
+        resp = self._login(user.email, "staff")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_not_available")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    def test_staff_requires_customer_membership_and_profile_for_customer_portal(self):
+        user = self._make_user("staff-linked-profile@example.com", "Staff Linked")
+        staff_org = self._add_staff_role(user, "Staff Linked Org")
+        Customer.objects.create(
+            organization=staff_org,
+            user=user,
+            name=user.full_name,
+            email=user.email,
+        )
+        resp = self._login(user.email, "customer")
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp.data["code"], "portal_mismatch")
+        self.assertEqual(resp.data["suggested_portal"], "staff")
+        self.assertNotIn("token", resp.data)
+        self.assertFalse(Token.objects.filter(user=user).exists())

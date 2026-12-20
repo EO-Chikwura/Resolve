@@ -18,6 +18,7 @@ from customers.models import Customer
 from organizations.models import Organization, OrganizationMember
 from tasks.services import enqueue
 
+from .access import has_customer_portal_access, has_staff_portal_access
 from .models import User
 from .serializers import (
     UserSerializer,
@@ -63,7 +64,7 @@ class RegisterView(_PublicView):
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = serializer.save()
+        user = serializer.save(staff_onboarding=True)
         token, _ = Token.objects.get_or_create(user=user)
         return Response(
             {"token": token.key, "user": UserSerializer(user).data},
@@ -86,7 +87,7 @@ class CustomerRegisterView(_PublicView):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            user = serializer.save()
+            user = serializer.save(staff_onboarding=False)
             organization = Organization.objects.create(
                 name=user.full_name, owner=user
             )
@@ -109,6 +110,39 @@ class CustomerRegisterView(_PublicView):
         )
 
 
+def _portal_mismatch_response(requested_portal: str, suggested_portal: str):
+    if suggested_portal == "staff":
+        detail = (
+            "This email is registered for the staff portal. Please sign in "
+            "through the staff portal to access your account."
+        )
+    else:
+        detail = (
+            "This email is registered for the customer portal. Please sign in "
+            "through the customer portal to access your account."
+        )
+    return Response(
+        {
+            "code": "portal_mismatch",
+            "detail": detail,
+            "portal": requested_portal,
+            "suggested_portal": suggested_portal,
+        },
+        status=status.HTTP_403_FORBIDDEN,
+    )
+
+
+def _portal_not_available_response(portal: str):
+    return Response(
+        {
+            "code": "portal_not_available",
+            "detail": f"This account is not enabled for the {portal} portal.",
+            "portal": portal,
+        },
+        status=status.HTTP_403_FORBIDDEN,
+    )
+
+
 class LoginView(_PublicView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "auth_login"
@@ -116,32 +150,42 @@ class LoginView(_PublicView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = authenticate(
-            request, email=serializer.validated_data["email"], password=serializer.validated_data["password"]
-        )
+        email = serializer.validated_data["email"]
+        password = serializer.validated_data["password"]
+        portal = serializer.validated_data["portal"]
+        user = authenticate(request, email=email, password=password)
         if not user:
             # Legacy accounts created before email normalization may be stored
             # with uppercase characters. Accept a case-insensitive match only
             # when it identifies exactly one account (never guess among dupes).
-            matches = list(
-                User.objects.filter(email__iexact=serializer.validated_data["email"])[:2]
-            )
+            matches = list(User.objects.filter(email__iexact=email)[:2])
             if len(matches) == 1:
                 candidate = matches[0]
-                if candidate.is_active and candidate.check_password(
-                    serializer.validated_data["password"]
-                ):
+                if candidate.is_active and candidate.check_password(password):
                     user = candidate
         if not user:
+            # Keep unknown-email and wrong-password responses identical, and
+            # only reveal a portal mismatch after credentials are verified.
             return Response(
                 {"detail": "Invalid email or password."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
         if not user.is_active:
             return Response(
-                {"detail": "This account is inactive."},
+                {"detail": "Invalid email or password."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
+
+        staff_access = has_staff_portal_access(user)
+        customer_access = has_customer_portal_access(user)
+        allowed = customer_access if portal == "customer" else staff_access
+        if not allowed:
+            other_access = staff_access if portal == "customer" else customer_access
+            if other_access:
+                suggested = "staff" if portal == "customer" else "customer"
+                return _portal_mismatch_response(portal, suggested)
+            return _portal_not_available_response(portal)
+
         token, _ = Token.objects.get_or_create(user=user)
         return Response({"token": token.key, "user": UserSerializer(user).data})
 
